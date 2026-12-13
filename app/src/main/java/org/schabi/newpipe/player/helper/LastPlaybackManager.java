@@ -48,16 +48,17 @@ public final class LastPlaybackManager {
     }
 
     public static boolean hasSavedPlayback(@NonNull final Context context) {
-        return !PreferenceManager.getDefaultSharedPreferences(context)
-                .getString(KEY_URL, "").isEmpty();
+        final SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
+        return !prefs.getString(KEY_URL, "").isEmpty()
+                && !prefs.getString(KEY_TITLE, "").isEmpty();
     }
 
-    public static void playSavedPlayback(@NonNull final Context context) {
+    public static boolean playSavedPlayback(@NonNull final Context context) {
         final SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
         final String url = prefs.getString(KEY_URL, "");
         final String title = prefs.getString(KEY_TITLE, "");
         if (url.isEmpty() || title.isEmpty()) {
-            return;
+            return false;
         }
 
         final StreamType streamType;
@@ -65,7 +66,7 @@ public final class LastPlaybackManager {
             streamType = StreamType.valueOf(
                     prefs.getString(KEY_STREAM_TYPE, StreamType.AUDIO_STREAM.name()));
         } catch (final IllegalArgumentException e) {
-            return;
+            return false;
         }
 
         final StreamInfoItem item = new StreamInfoItem(
@@ -77,8 +78,14 @@ public final class LastPlaybackManager {
         item.setUploaderUrl(prefs.getString(KEY_UPLOADER_URL, null));
         item.setDuration(prefs.getLong(KEY_DURATION, 0));
 
+        long position = Math.max(0, prefs.getLong(KEY_POSITION, 0));
+        final long durationMillis = item.getDuration() * 1000;
+        if (durationMillis > 0 && position >= durationMillis - 1500) {
+            position = 0;
+        }
         NavigationHelper.playOnBackgroundPlayer(context,
-                new SinglePlayQueue(item, prefs.getLong(KEY_POSITION, 0)),
+                new SinglePlayQueue(item, position),
                 true);
+        return true;
     }
 }

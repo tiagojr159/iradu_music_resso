@@ -37,7 +37,10 @@
     <item>
         <shape>
             <corners android:radius="18dp" />
-            <solid android:color="@android:color/transparent" />
+            <gradient
+                android:angle="315"
+                android:endColor="#36102C"
+                android:startColor="#231A3A" />
         </shape>
     </item>
 </selector>

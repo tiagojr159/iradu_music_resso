@@ -5,13 +5,15 @@ import java.text.Normalizer
 object MusicVoiceSearchMatcher {
     private val appName = "\\b(iradu music|iradu)\\b".toRegex()
     private val leadingCommand =
-        "^(hey google|ok google)?\\s*(toque|tocar|reproduza|reproduzir|play|abra|abrir)\\s+"
+        "^(hey google|ok google)?\\s*(toca|toque|tocar|reproduza|reproduzir|play|\\bquero ouvir\\b|abra|abrir)\\s+"
             .toRegex()
     private val mediaWords =
         "^(?:(a|o|uma|um)\\s+)?(musica|playlist|lista)(?:\\s+de)?\\s+".toRegex()
     private val trailingDestination = "\\s+(no|na|pelo|pela|em)\\s*$".toRegex()
 
     fun normalizeQuery(value: String): String {
+        // Normalize punctuation first so phrases such as "Ok Google, toca Lil Peep"
+        // are parsed the same way as the query Android Auto sends to the media session.
         var normalized = normalize(value).replace(appName, " ").trim()
         normalized = normalized.replace(trailingDestination, "").trim()
         normalized = normalized.replace(leadingCommand, "").trim()

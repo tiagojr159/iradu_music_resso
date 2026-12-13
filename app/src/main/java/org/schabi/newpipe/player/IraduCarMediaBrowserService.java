@@ -17,6 +17,7 @@ import androidx.media3.session.legacy.MediaSessionCompat;
 import androidx.media3.session.legacy.PlaybackStateCompat;
 
 import org.schabi.newpipe.music.MusicCatalogRepository;
+import org.schabi.newpipe.player.helper.LastPlaybackManager;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -54,12 +55,21 @@ public final class IraduCarMediaBrowserService extends MediaBrowserServiceCompat
 
             @Override
             public void onPlayFromSearch(final String query, final Bundle extras) {
-                playQuery(query, extras);
+                if (query == null || query.trim().isEmpty()) {
+                    if (!LastPlaybackManager.playSavedPlayback(
+                            IraduCarMediaBrowserService.this)) {
+                        playQuery(query, extras);
+                    }
+                } else {
+                    playQuery(query, extras);
+                }
             }
 
             @Override
             public void onPlay() {
-                playQuery("", Bundle.EMPTY);
+                if (!LastPlaybackManager.playSavedPlayback(IraduCarMediaBrowserService.this)) {
+                    playQuery("", Bundle.EMPTY);
+                }
             }
         }, new Handler(getMainLooper()));
         mediaSession.setPlaybackState(new PlaybackStateCompat.Builder()

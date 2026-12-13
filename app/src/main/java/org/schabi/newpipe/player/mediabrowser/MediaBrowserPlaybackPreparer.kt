@@ -22,6 +22,7 @@ import org.schabi.newpipe.extractor.InfoItem.InfoType
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.exceptions.ContentNotAvailableException
 import org.schabi.newpipe.extractor.linkhandler.ListLinkHandler
+import org.schabi.newpipe.extractor.playlist.PlaylistInfoItem
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import org.schabi.newpipe.local.playlist.LocalPlaylistManager
 import org.schabi.newpipe.local.playlist.RemotePlaylistManager
@@ -193,6 +194,8 @@ class MediaBrowserPlaybackPreparer(
 
                 MediaBrowserImpl.ID_FAVORITES_SHUFFLE -> extractFavoritesShuffleQueue(mediaId, path)
 
+                MediaBrowserImpl.ID_SUGGESTED_SHUFFLE -> extractSuggestedShuffleQueue(mediaId, path)
+
                 ID_INFO_ITEM -> extractPlayQueueFromInfoItemMediaId(
                     mediaId,
                     path,
@@ -279,12 +282,28 @@ class MediaBrowserPlaybackPreparer(
                     compareByDescending<StreamStatisticsEntry> {
                         it.watchCount
                     }.thenByDescending { it.latestAccessDate }
-                ).take(24).map { it.toStreamInfoItem() }
+                ).take(24).map { it.toStreamInfoItem() }.shuffled()
                 if (favoriteItems.isEmpty()) {
                     throw parseError(mediaId)
                 }
                 SinglePlayQueue(favoriteItems, 0)
             }
+    }
+
+    private fun extractSuggestedShuffleQueue(mediaId: String, path: List<String>): Single<PlayQueue> {
+        if (path.isNotEmpty()) {
+            return Single.error(parseError(mediaId))
+        }
+        return Single.fromCallable {
+            val suggestedSongs = catalogRepository.loadCatalog(context).allPlaylists
+                .flatMap { it.songs }
+                .take(50)
+                .shuffled()
+            if (suggestedSongs.isEmpty()) {
+                throw parseError(mediaId)
+            }
+            InfiniteMusicPlayQueue(suggestedSongs, 0)
+        }
     }
 
     @Throws(ContentNotAvailableException::class)
@@ -325,14 +344,22 @@ class MediaBrowserPlaybackPreparer(
             return Single.error(parseError(mediaId))
         }
         return Single.fromCallable {
-            val playlist = catalogRepository.loadCatalog(context).getPlaylist(path[0])
+            val catalog = catalogRepository.loadCatalog(context)
+            val playlist = catalog.getPlaylist(path[0])
                 ?: throw parseError(mediaId)
             val index = MusicCatalogRepository.resolveSongIndex(playlist, path[1])
             if (index < 0) throw parseError(mediaId)
             if (index !in playlist.songs.indices) {
                 throw parseError(mediaId)
             }
-            InfiniteMusicPlayQueue(playlist, index)
+            val expandedSongs = buildSuggestedSongs(
+                playlist.songs,
+                catalog.allPlaylists
+                    .flatMap { it.songs }
+            )
+            val selectedSongId = playlist.songs[index].youtubeId
+            val expandedIndex = expandedSongs.indexOfFirst { it.youtubeId == selectedSongId }
+            InfiniteMusicPlayQueue(expandedSongs, expandedIndex.coerceAtLeast(0))
         }
     }
 
@@ -344,10 +371,26 @@ class MediaBrowserPlaybackPreparer(
             return Single.error(parseError(mediaId))
         }
         return Single.fromCallable {
-            val playlist = catalogRepository.loadCatalog(context).getPlaylist(path[0])
+            val catalog = catalogRepository.loadCatalog(context)
+            val playlist = catalog.getPlaylist(path[0])
                 ?: throw parseError(mediaId)
-            InfiniteMusicPlayQueue(playlist)
+            InfiniteMusicPlayQueue(
+                buildSuggestedSongs(
+                    playlist.songs,
+                    catalog.allPlaylists.flatMap { it.songs }
+                ).shuffled(),
+                0
+            )
         }
+    }
+
+    private fun buildSuggestedSongs(
+        playlistSongs: List<MusicCatalogRepository.MusicSong>,
+        catalogSongs: List<MusicCatalogRepository.MusicSong>
+    ): List<MusicCatalogRepository.MusicSong> {
+        return (playlistSongs + catalogSongs.shuffled())
+            .distinctBy { it.youtubeId }
+            .take(50)
     }
 
     private fun extractPlayQueueFromSearch(query: String?, extras: Bundle?): Single<PlayQueue> {
@@ -358,7 +401,8 @@ class MediaBrowserPlaybackPreparer(
             extras?.getString(android.provider.MediaStore.EXTRA_MEDIA_ALBUM),
             extras?.getString(android.provider.MediaStore.EXTRA_MEDIA_GENRE),
             query
-        ).map(String::trim).filter(String::isNotBlank).distinct()
+        ).map(MusicVoiceSearchMatcher::normalizeQuery)
+            .filter(String::isNotBlank).distinct()
 
         if (voiceQueries.isEmpty()) {
             return defaultCatalogQueue() ?: database.streamHistoryDAO().history
@@ -371,16 +415,35 @@ class MediaBrowserPlaybackPreparer(
                 }
         }
 
-        for (voiceQuery in voiceQueries) {
-            findCatalogQueue(voiceQuery)?.let { return Single.just(it) }
-        }
-
         val serviceId = ServiceHelper.getSelectedServiceId(context)
-        return ExtractorHelper.searchFor(serviceId, voiceQueries.first(), listOf(), "")
+        val query = voiceQueries.first()
+        return ExtractorHelper.searchFor(serviceId, "$query playlist", listOf(), "")
+            .flatMap { playlistSearch ->
+                val playlist = playlistSearch.relatedItems
+                    .filterIsInstance<PlaylistInfoItem>()
+                    .firstOrNull()
+                if (playlist != null) {
+                    ExtractorHelper.getPlaylistInfo(serviceId, playlist.url, false)
+                        .map { PlaylistPlayQueue(it) }
+                } else {
+                    searchForStreamQueue(serviceId, query)
+                }
+            }
+            .onErrorResumeNext { throwable ->
+                Log.w(TAG, "Playlist search failed for [$query]; trying a track search", throwable)
+                searchForStreamQueue(serviceId, query)
+            }
+            .onErrorResumeNext { throwable ->
+                findCatalogQueue(query)?.let { Single.just(it) } ?: Single.error(throwable)
+            }
+    }
+
+    private fun searchForStreamQueue(serviceId: Int, query: String): Single<PlayQueue> {
+        return ExtractorHelper.searchFor(serviceId, query, listOf(), "")
             .map { search ->
                 val stream = search.relatedItems.filterIsInstance<StreamInfoItem>().firstOrNull()
                     ?: throw ContentNotAvailableException(
-                        "No playable stream found for search query: ${voiceQueries.first()}"
+                        "No playable playlist or stream found for query: $query"
                     )
                 SinglePlayQueue(stream)
             }

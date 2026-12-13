@@ -74,6 +74,10 @@ class MediaBrowserImpl(
         return packageValidator.isKnownCaller(clientPackageName, clientUid)
     }
 
+    fun isSuggestedSongsParent(parentId: String): Boolean {
+        return parentId.toUri().pathSegments.firstOrNull() == ID_SEARCH
+    }
+
     fun getRootItem(): MediaItem {
         return createRootMediaItem(
             ID_ROOT,
@@ -89,6 +93,13 @@ class MediaBrowserImpl(
         val path = mediaId.toUri().pathSegments
         if (path.firstOrNull() == ID_CATALOG_SHUFFLE) {
             return resolveCatalogShuffleItem(mediaId, path)
+        }
+        if (path.firstOrNull() == ID_SUGGESTED_SHUFFLE) {
+            return if (path.size == 1) {
+                Single.just(createSuggestedShuffleMediaItem())
+            } else {
+                Single.error(parseError(mediaId))
+            }
         }
         if (path.firstOrNull() == ID_CAR_SETTINGS) {
             return resolveCarSettingItem(mediaId, path)
@@ -234,7 +245,7 @@ class MediaBrowserImpl(
                         ),
                         createRootMediaItem(
                             ID_SEARCH,
-                            "Busca",
+                            context.getString(R.string.resso_suggested_music),
                             R.drawable.ic_search
                         ),
                         createRootMediaItem(
@@ -332,8 +343,8 @@ class MediaBrowserImpl(
                 }
 
                 ID_CAR_SETTINGS -> {
-                    if (path.isEmpty()) throw parseError(parentId)
-                    return Single.just(path.map(::createCarSettingItem))
+                    if (path.isNotEmpty()) throw parseError(parentId)
+                    return Single.just(CAR_SETTING_ACTIONS.map(::createCarSettingItem))
                 }
 
                 ID_HISTORY -> return populateHistory()
@@ -648,7 +659,7 @@ class MediaBrowserImpl(
             .setMediaId(buildMediaId().appendPath(ID_FAVORITES_SHUFFLE).build().toString())
             .setMediaMetadata(
                 MediaMetadata.Builder()
-                    .setTitle(context.getString(R.string.resso_car_shuffle_playlist))
+                    .setTitle(context.getString(R.string.resso_car_shuffle_favorites))
                     .setSubtitle(context.getString(R.string.resso_favorite_music))
                     .setArtworkUri(
                         Uri.parse(
@@ -806,13 +817,14 @@ class MediaBrowserImpl(
             Log.d(TAG, "onSearch($query)")
         }
         return searchCatalog(query).flatMap { localItems ->
-            if (localItems.isNotEmpty()) {
-                Single.just(localItems)
-            } else {
-                searchMusicBySongTitle(query)
-                    // Ignore item-specific errors: Android Auto cannot present them here.
-                    .map { it.relatedItems.mapNotNull(this::createInfoItemMediaItem) }
-            }
+            searchMusicBySongTitle(query)
+                // Keep internet results available even when suggestions match locally.
+                .map { result ->
+                    (localItems + result.relatedItems.mapNotNull(this::createInfoItemMediaItem))
+                        .distinctBy { it.mediaId }
+                }
+                // Keep local suggestions usable when the internet search fails.
+                .onErrorReturnItem(localItems)
         }
             .subscribeOn(Schedulers.io())
     }
@@ -872,7 +884,29 @@ class MediaBrowserImpl(
     }
 
     private fun populateSearchSuggestions(): Single<List<MediaItem>> {
-        return populateAllCatalogSongs().map { it.take(24) }
+        return populateAllCatalogSongs().map {
+            listOf(createSuggestedShuffleMediaItem()) + it.take(50)
+        }
+    }
+
+    private fun createSuggestedShuffleMediaItem(): MediaItem {
+        return MediaItem.Builder()
+            .setMediaId(buildMediaId().appendPath(ID_SUGGESTED_SHUFFLE).build().toString())
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(context.getString(R.string.resso_car_shuffle_playlist))
+                    .setSubtitle(context.getString(R.string.resso_suggested_music))
+                    .setArtworkUri(
+                        Uri.parse(
+                            "android.resource://${context.packageName}/${R.drawable.ic_shuffle}"
+                        )
+                    )
+                    .setIsBrowsable(false)
+                    .setIsPlayable(true)
+                    .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
+                    .build()
+            )
+            .build()
     }
 
     private fun parseDurationSeconds(duration: String?): Long? {
@@ -897,6 +931,7 @@ class MediaBrowserImpl(
         private val TAG: String = MediaBrowserImpl::class.java.getSimpleName()
         private const val ID_CATALOG_SHUFFLE = "catalog_shuffle"
         const val ID_FAVORITES_SHUFFLE = "favorites_shuffle"
+        const val ID_SUGGESTED_SHUFFLE = "suggested_shuffle"
         private const val ID_CAR_SETTINGS = "car_settings"
         const val ACTION_CAR_SHUFFLE = "shuffle"
         const val ACTION_CAR_REPEAT = "repeat_one"

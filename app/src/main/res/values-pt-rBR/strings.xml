@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="iradu_apk_update_title">Nova versão disponível</string>
+    <string name="iradu_apk_update_message">Uma nova versão do Iradu Music está disponível para download.</string>
+    <string name="iradu_apk_update_download">Baixar</string>
+    <string name="iradu_apk_update_close">Fechar</string>
     <string name="settings_more_options">Mais opções</string>
     <string name="resso_refresh_catalog_key">resso_refresh_catalog</string>
     <string name="resso_refresh_catalog_title">Atualizar músicas sugeridas</string>
@@ -8,6 +12,8 @@
     <string name="resso_refresh_catalog_unchanged">As sugestões já estavam atualizadas.</string>
     <string name="resso_refresh_catalog_failure">Não foi possível atualizar as sugestões. Tente novamente mais tarde.</string>
     <string name="resso_car_shuffle_playlist">Tocar em ordem aleatória</string>
+    <string name="resso_car_shuffle_favorites">Tocar favoritas aleatoriamente</string>
+    <string name="resso_suggested_music">Músicas sugeridas</string>
     <string name="resso_diagnostic_logs_key">resso_diagnostic_logs</string>
     <string name="resso_diagnostic_logs_title">Registros e diagnósticos</string>
     <string name="resso_diagnostic_logs_summary">Consulte falhas do app e do Android Auto; copie ou limpe os registros salvos.</string>
@@ -20,6 +26,8 @@
     <string name="resso_diagnostic_logs_clear_confirm_message">Todos os registros salvos neste aparelho serão apagados.</string>
     <string name="resso_car_settings_title">Configurações do carro</string>
     <string name="resso_car_settings_shuffle">Alternar ordem aleatória</string>
+    <string name="resso_shuffle_enabled">Desativar ordem aleatória</string>
+    <string name="resso_shuffle_disabled">Ativar ordem aleatória</string>
     <string name="resso_car_settings_repeat">Alternar repetição da música</string>
     <string name="resso_car_settings_artwork">Alternar capa da música</string>
     <string name="resso_car_settings_tap_to_toggle">Toque para ativar ou desativar</string>

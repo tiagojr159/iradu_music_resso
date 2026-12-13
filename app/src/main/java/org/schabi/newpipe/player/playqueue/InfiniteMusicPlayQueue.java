@@ -8,7 +8,7 @@ import java.util.List;
 import java.util.stream.Collectors;
 
 public final class InfiniteMusicPlayQueue extends PlayQueue {
-    private static final int INITIAL_BATCH_SIZE = 18;
+    private static final int INITIAL_BATCH_SIZE = 50;
     private static final int FETCH_BATCH_SIZE = 12;
 
     @NonNull

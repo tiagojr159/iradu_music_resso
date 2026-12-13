@@ -14,6 +14,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 import org.schabi.newpipe.extractor.ServiceList;
 import org.schabi.newpipe.extractor.InfoItem;
+import org.schabi.newpipe.extractor.playlist.PlaylistInfoItem;
 import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeSearchQueryHandlerFactory;
 import org.schabi.newpipe.extractor.stream.StreamInfoItem;
 import org.schabi.newpipe.extractor.stream.StreamType;
@@ -26,12 +27,14 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.Serializable;
 import java.nio.charset.StandardCharsets;
+import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.HashSet;
 import java.util.Set;
@@ -49,7 +52,7 @@ public final class MusicCatalogRepository {
     private static final String LAST_CHANGED_TRACK_COUNT_KEY = "music_catalog_changed_track_count";
     private static final long WEEK_MS = 7L * 24L * 60L * 60L * 1000L;
     private static final long RETRY_DELAY_MS = 6L * 60L * 60L * 1000L;
-    private static final int CACHE_VERSION = 4;
+    private static final int CACHE_VERSION = 5;
     private static final int MAX_REFRESHED_SONGS = 12;
     private static final int DEFAULT_SERVICE_ID = ServiceList.YouTube.getServiceId();
     private static final List<String> WEEKLY_PLAYLIST_SLUGS = List.of(
@@ -81,7 +84,8 @@ public final class MusicCatalogRepository {
                     .apply();
         } else if (preferences.getInt(CACHE_VERSION_KEY, 0) < CACHE_VERSION) {
             mergeBundledCatalog(context, cacheFile);
-            preferences.edit().putInt(CACHE_VERSION_KEY, CACHE_VERSION).apply();
+            preferences.edit().putInt(CACHE_VERSION_KEY, CACHE_VERSION)
+                    .remove(CACHE_UPDATED_AT_KEY).remove(CACHE_LAST_ATTEMPT_KEY).apply();
         }
         return cacheFile;
     }
@@ -107,8 +111,17 @@ public final class MusicCatalogRepository {
             }
             for (int i = 0; i < bundledPlaylists.length(); i++) {
                 final JSONObject playlist = bundledPlaylists.optJSONObject(i);
-                if (playlist != null && existingSlugs.add(playlist.optString("slug"))) {
+                if (playlist == null) {
+                    continue;
+                }
+                final String slug = playlist.optString("slug");
+                if (existingSlugs.add(slug)) {
                     cachedPlaylists.put(playlist);
+                } else if (WEEKLY_PLAYLIST_SLUGS.contains(slug)) {
+                    final JSONObject existing = findPlaylistJson(cached, slug);
+                    if (existing != null) {
+                        existing.put("songs", playlist.getJSONArray("songs"));
+                    }
                 }
             }
             for (final String category : List.of(
@@ -165,7 +178,7 @@ public final class MusicCatalogRepository {
     }
 
     /**
-     * Refreshes the changing recommendation lists from current YouTube music search results.
+     * Refreshes recommendation lists from themed YouTube playlists.
      *
      * @param context a context used to read and update the cached catalog
      * @return the catalog containing the refreshed recommendation lists
@@ -252,49 +265,88 @@ public final class MusicCatalogRepository {
         return Observable.fromIterable(rotatedQueries)
                 .concatMapSingle(query -> fetchPlaylistUpdateForQuery(slug, query)
                         .onErrorReturn(error -> new PlaylistUpdate(slug, new JSONArray())))
-                .filter(update -> update.songs.length() > 0)
-                .toList()
-                .map(updates -> {
-                    PlaylistUpdate lastUpdate = new PlaylistUpdate(slug, new JSONArray());
-                    for (final PlaylistUpdate update : updates) {
-                        lastUpdate = update;
-                        if (hasDifferentTracks(playlistJson, update.songs)) {
-                            return update;
-                        }
-                    }
-                    return lastUpdate;
-                });
+                .filter(update -> update.songs.length() >= 3
+                        && hasDifferentTracks(playlistJson, update.songs))
+                .first(new PlaylistUpdate(slug, new JSONArray()));
+    }
+
+    public Single<List<MusicSong>> fetchThemedSongs(final String query) {
+        return fetchPlaylistUpdateForQuery("", query).map(update -> {
+            final List<MusicSong> songs = new ArrayList<>();
+            for (int i = 0; i < update.songs.length(); i++) {
+                songs.add(parseSong(update.songs.getJSONObject(i)));
+            }
+            return songs;
+        });
     }
 
     private Single<PlaylistUpdate> fetchPlaylistUpdateForQuery(
             @NonNull final String slug,
             @NonNull final String query) {
+        final Set<String> theme = titleWords(query);
+        theme.removeAll(Set.of("playlist", "playlists", "mix", "songs", "music", "hits",
+                "musicas", "melhores", "best", "top", "de", "the", "do", "da", "e", "and"));
+        final PlaylistUpdate empty = new PlaylistUpdate(slug, new JSONArray());
+        if (theme.isEmpty()) {
+            return Single.just(empty);
+        }
         return ExtractorHelper.searchFor(DEFAULT_SERVICE_ID, query,
-                        List.of(YoutubeSearchQueryHandlerFactory.MUSIC_SONGS), "")
-                .map(searchInfo -> {
-                    final JSONArray songs = new JSONArray();
-                    final Set<String> seenIds = new HashSet<>();
-                    for (final InfoItem result : searchInfo.getRelatedItems()) {
-                        if (!(result instanceof StreamInfoItem)) {
-                            continue;
-                        }
-                        final MusicSong song = fromStreamInfoItem((StreamInfoItem) result);
-                        if (song == null || !seenIds.add(song.youtubeId)) {
-                            continue;
-                        }
-                        final JSONObject songJson = new JSONObject()
-                                .put("title", song.title)
-                                .put("artist", song.artist)
-                                .put("album", "")
-                                .put("duration", song.duration)
-                                .put("youtubeId", song.youtubeId);
-                        songs.put(songJson);
-                        if (songs.length() >= MAX_REFRESHED_SONGS) {
-                            break;
-                        }
-                    }
-                    return new PlaylistUpdate(slug, songs);
-                });
+                        List.of(YoutubeSearchQueryHandlerFactory.PLAYLISTS), "")
+                .flatMap(searchInfo -> Observable.fromIterable(searchInfo.getRelatedItems())
+                        .ofType(PlaylistInfoItem.class)
+                        .filter(item -> titleWords(item.getName()).containsAll(theme))
+                        .take(3)
+                        .concatMapSingle(item -> ExtractorHelper.getPlaylistInfo(
+                                        DEFAULT_SERVICE_ID, item.getUrl(), true)
+                                .map(info -> tracksFromPlaylist(slug, info.getRelatedItems()))
+                                .onErrorReturnItem(empty))
+                        .filter(update -> update.songs.length() >= 3)
+                        .first(empty));
+    }
+
+    private static Set<String> titleWords(final String text) {
+        final String normalized = Normalizer.normalize(text.toLowerCase(Locale.ROOT),
+                Normalizer.Form.NFD).replaceAll("\\p{M}+", "");
+        final Set<String> words = new HashSet<>();
+        for (final String word : normalized.split("[^a-z0-9]+")) {
+            if (!word.isEmpty() && !word.matches("20[0-9]{2}")) {
+                words.add(word);
+            }
+        }
+        return words;
+    }
+
+    private PlaylistUpdate tracksFromPlaylist(final String slug,
+                                              final List<? extends InfoItem> items)
+            throws JSONException {
+        final JSONArray songs = new JSONArray();
+        final Set<String> seenIds = new HashSet<>();
+        for (final InfoItem result : items) {
+            if (!(result instanceof StreamInfoItem)) {
+                continue;
+            }
+            final StreamInfoItem track = (StreamInfoItem) result;
+            if (track.getDuration() <= 0
+                    || (track.getStreamType() != StreamType.VIDEO_STREAM
+                    && track.getStreamType() != StreamType.AUDIO_STREAM)) {
+                continue;
+            }
+            final MusicSong song = fromStreamInfoItem(track);
+            if (song == null || !seenIds.add(song.youtubeId)) {
+                continue;
+            }
+            final JSONObject songJson = new JSONObject()
+                    .put("title", song.title)
+                    .put("artist", song.artist)
+                    .put("album", "")
+                    .put("duration", song.duration)
+                    .put("youtubeId", song.youtubeId);
+            songs.put(songJson);
+            if (songs.length() >= MAX_REFRESHED_SONGS) {
+                break;
+            }
+        }
+        return new PlaylistUpdate(slug, songs);
     }
 
     private boolean hasDifferentTracks(@NonNull final JSONObject playlistJson,

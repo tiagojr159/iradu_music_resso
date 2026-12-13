@@ -82,6 +82,10 @@ public final class PlayerHolder {
         getPlayer().ifPresent(Player::pause);
     }
 
+    public void setShuffleModeEnabled(final boolean enabled) {
+        getPlayer().ifPresent(player -> player.setShuffleModeEnabled(enabled));
+    }
+
     public boolean isPlayerOpen() {
         return getPlayer().isPresent();
     }

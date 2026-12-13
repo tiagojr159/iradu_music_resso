@@ -104,6 +104,7 @@ import org.schabi.newpipe.extractor.stream.StreamType;
 import org.schabi.newpipe.extractor.stream.VideoStream;
 import org.schabi.newpipe.fragments.detail.VideoDetailFragment;
 import org.schabi.newpipe.local.history.HistoryRecordManager;
+import org.schabi.newpipe.music.MusicShuffleManager;
 import org.schabi.newpipe.player.event.PlayerEventListener;
 import org.schabi.newpipe.player.event.PlayerServiceEventListener;
 import org.schabi.newpipe.player.helper.AudioReactor;
@@ -159,6 +160,7 @@ import io.reactivex.rxjava3.schedulers.Schedulers;
 public final class Player implements PlaybackListener, Listener {
     public static final boolean DEBUG = MainActivity.DEBUG;
     public static final String TAG = Player.class.getSimpleName();
+    public static final String CAR_REPEAT_MODE_KEY = "iradu_car_repeat_mode";
 
     /*//////////////////////////////////////////////////////////////////////////
     // States
@@ -191,7 +193,7 @@ public final class Player implements PlaybackListener, Listener {
 
     public static final int PLAY_PREV_ACTIVATION_LIMIT_MILLIS = 5000; // 5 seconds
     public static final int PROGRESS_LOOP_INTERVAL_MILLIS = 1000; // 1 second
-    public static final int LAST_PLAYBACK_SAVE_INTERVAL_MILLIS = 10000; // 10 seconds
+    public static final int LAST_PLAYBACK_SAVE_INTERVAL_MILLIS = 2000; // 2 seconds
     private static final int UNSKIP_WINDOW_MILLIS = 5000; // 5 seconds
 
     /*//////////////////////////////////////////////////////////////////////////
@@ -702,6 +704,8 @@ public final class Player implements PlaybackListener, Listener {
                 .setUsePlatformDiagnostics(false)
                 .build();
         simpleExoPlayer.addListener(this);
+        simpleExoPlayer.setShuffleModeEnabled(MusicShuffleManager.isEnabled(context));
+        simpleExoPlayer.setRepeatMode(prefs.getInt(CAR_REPEAT_MODE_KEY, REPEAT_MODE_OFF));
         simpleExoPlayer.setPlayWhenReady(playOnReady);
         simpleExoPlayer.setSeekParameters(PlayerHelper.getSeekParameters(context));
         simpleExoPlayer.setWakeMode(C.WAKE_MODE_NETWORK);
@@ -802,7 +806,7 @@ public final class Player implements PlaybackListener, Listener {
             return;
         }
         final PlayQueueItem item = playQueue.getItem();
-        if (item == null || simpleExoPlayer.getCurrentPosition() <= 0) {
+        if (item == null) {
             return;
         }
         LastPlaybackManager.save(context, item, simpleExoPlayer.getCurrentPosition(),
@@ -1282,6 +1286,7 @@ public final class Player implements PlaybackListener, Listener {
                 ? androidx.media3.common.Player.STATE_IDLE
                 : simpleExoPlayer.getPlaybackState();
         updatePlaybackState(playWhenReady, playbackState);
+        saveLastPlaybackState();
     }
 
     @Override
@@ -1529,26 +1534,25 @@ public final class Player implements PlaybackListener, Listener {
 
     @RepeatMode
     public int getRepeatMode() {
-        return exoPlayerIsNull() ? REPEAT_MODE_OFF : simpleExoPlayer.getRepeatMode();
+        return exoPlayerIsNull()
+                ? prefs.getInt(CAR_REPEAT_MODE_KEY, REPEAT_MODE_OFF)
+                : simpleExoPlayer.getRepeatMode();
     }
 
     public void cycleNextRepeatMode() {
-        if (!exoPlayerIsNull()) {
-            @RepeatMode final int repeatMode;
-            switch (simpleExoPlayer.getRepeatMode()) {
-                case REPEAT_MODE_OFF:
-                    repeatMode = REPEAT_MODE_ONE;
-                    break;
-                case REPEAT_MODE_ONE:
-                    repeatMode = REPEAT_MODE_ALL;
-                    break;
-                case REPEAT_MODE_ALL:
-                default:
-                    repeatMode = REPEAT_MODE_OFF;
-                    break;
-            }
-            simpleExoPlayer.setRepeatMode(repeatMode);
+        @RepeatMode final int repeatMode;
+        switch (getRepeatMode()) {
+            case REPEAT_MODE_OFF:
+                repeatMode = REPEAT_MODE_ONE;
+                break;
+            case REPEAT_MODE_ONE:
+                repeatMode = REPEAT_MODE_ALL;
+                break;
+            case REPEAT_MODE_ALL:
+            default:
+                repeatMode = REPEAT_MODE_OFF;
         }
+        setRepeatMode(repeatMode);
     }
 
     public void toggleRepeatOne() {
@@ -1560,6 +1564,7 @@ public final class Player implements PlaybackListener, Listener {
     }
 
     public void setRepeatMode(@RepeatMode final int repeatMode) {
+        prefs.edit().putInt(CAR_REPEAT_MODE_KEY, repeatMode).apply();
         if (!exoPlayerIsNull()) {
             simpleExoPlayer.setRepeatMode(repeatMode);
         }
@@ -1567,6 +1572,7 @@ public final class Player implements PlaybackListener, Listener {
 
     @Override
     public void onRepeatModeChanged(@RepeatMode final int repeatMode) {
+        prefs.edit().putInt(CAR_REPEAT_MODE_KEY, repeatMode).apply();
         if (DEBUG) {
             Log.d(TAG, "ExoPlayer - onRepeatModeChanged() called with: "
                     + "repeatMode = [" + repeatMode + "]");
@@ -1590,24 +1596,32 @@ public final class Player implements PlaybackListener, Listener {
             }
         }
 
+        MusicShuffleManager.setEnabled(context, shuffleModeEnabled);
+
         UIs.call(playerUi -> playerUi.onShuffleModeEnabledChanged(shuffleModeEnabled));
         notifyPlaybackUpdateToListeners();
     }
 
     public void toggleShuffleModeEnabled() {
-        if (!exoPlayerIsNull()) {
+        if (exoPlayerIsNull()) {
+            MusicShuffleManager.setEnabled(context, !MusicShuffleManager.isEnabled(context));
+        } else {
             simpleExoPlayer.setShuffleModeEnabled(!simpleExoPlayer.getShuffleModeEnabled());
         }
     }
 
     public void setShuffleModeEnabled(final boolean shuffleModeEnabled) {
-        if (!exoPlayerIsNull()) {
+        if (exoPlayerIsNull()) {
+            MusicShuffleManager.setEnabled(context, shuffleModeEnabled);
+        } else {
             simpleExoPlayer.setShuffleModeEnabled(shuffleModeEnabled);
         }
     }
 
     public boolean getShuffleModeEnabled() {
-        return !exoPlayerIsNull() && simpleExoPlayer.getShuffleModeEnabled();
+        return exoPlayerIsNull()
+                ? MusicShuffleManager.isEnabled(context)
+                : simpleExoPlayer.getShuffleModeEnabled();
     }
 
     public void toggleUnskip() {
@@ -1875,6 +1889,7 @@ public final class Player implements PlaybackListener, Listener {
                 if (previousInfo == null || !previousInfo.getUrl().equals(info.getUrl())) {
                     // only update with the new stream info if it has actually changed
                     updateMetadataWith(info);
+                    saveLastPlaybackState();
                 } else if (previousAudioTrack == null
                         || tag.getMaybeAudioTrack()
                         .map(t -> t.getSelectedAudioStreamIndex()

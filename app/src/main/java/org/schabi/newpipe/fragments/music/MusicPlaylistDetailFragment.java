@@ -19,13 +19,10 @@ import androidx.core.widget.NestedScrollView;
 import org.schabi.newpipe.R;
 import org.schabi.newpipe.error.ErrorUtil;
 import org.schabi.newpipe.extractor.Image;
-import org.schabi.newpipe.extractor.InfoItem;
-import org.schabi.newpipe.extractor.Page;
-import org.schabi.newpipe.extractor.ServiceList;
 import org.schabi.newpipe.extractor.stream.StreamInfo;
-import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeSearchQueryHandlerFactory;
 import org.schabi.newpipe.extractor.stream.StreamInfoItem;
 import org.schabi.newpipe.music.MusicCatalogRepository;
+import org.schabi.newpipe.music.MusicShuffleManager;
 import org.schabi.newpipe.NewPipeDatabase;
 import org.schabi.newpipe.database.playlist.PlaylistStreamEntry;
 import org.schabi.newpipe.player.Player;
@@ -36,27 +33,22 @@ import org.schabi.newpipe.player.helper.PlayerHolder;
 import org.schabi.newpipe.player.playqueue.PlayQueue;
 import org.schabi.newpipe.player.playqueue.PlayQueueItem;
 import org.schabi.newpipe.player.playqueue.SinglePlayQueue;
-import org.schabi.newpipe.util.ExtractorHelper;
 import org.schabi.newpipe.util.NavigationHelper;
 import org.schabi.newpipe.util.image.CoilHelper;
 import org.schabi.newpipe.local.playlist.LocalPlaylistManager;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Random;
 import java.util.Set;
-import java.util.stream.Collectors;
 
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.PlaybackParameters;
 
 import io.reactivex.rxjava3.android.schedulers.AndroidSchedulers;
-import io.reactivex.rxjava3.core.Single;
 import io.reactivex.rxjava3.disposables.Disposable;
 import io.reactivex.rxjava3.schedulers.Schedulers;
 
@@ -66,8 +58,7 @@ public final class MusicPlaylistDetailFragment extends BaseMusicCatalogFragment
     private static final String SAVED_PLAYLIST_ID_KEY = "saved_playlist_id";
     private static final String SAVED_PLAYLIST_NAME_KEY = "saved_playlist_name";
     private static final int LOAD_MORE_THRESHOLD_PX = 480;
-    private static final int SEARCH_BATCH_MIN_APPEND = 8;
-    private static final Random RANDOM = new Random();
+
     private static final long ANIMATION_DURATION_MS = 650L;
 
     @Nullable
@@ -82,10 +73,7 @@ public final class MusicPlaylistDetailFragment extends BaseMusicCatalogFragment
     private LinearLayout songList;
     @Nullable
     private Disposable loadMoreDisposable;
-    @Nullable
-    private Page nextSearchPage;
     private int searchQueryIndex;
-    private boolean initialSearchLoaded;
     private boolean hasMoreRemoteSongs;
     private boolean isLoadingMore;
     @NonNull
@@ -176,11 +164,7 @@ public final class MusicPlaylistDetailFragment extends BaseMusicCatalogFragment
                             playSongsFrom(playlist.songs, 0, playlist.songs.get(0));
                         }
                     });
-            rootView.findViewById(R.id.music_detail_shuffle_button)
-                    .setOnClickListener(v -> {
-                        animatePressFeedback(v);
-                        playPlaylistShuffled();
-                    });
+            setupShuffleToggle(rootView);
             rootView.findViewById(R.id.music_detail_equalizer_button)
                     .setOnClickListener(v -> {
                         animatePressFeedback(v);
@@ -197,9 +181,7 @@ public final class MusicPlaylistDetailFragment extends BaseMusicCatalogFragment
             displayedSongs.clear();
             loadedSongIds.clear();
             songRows.clear();
-            nextSearchPage = null;
             searchQueryIndex = 0;
-            initialSearchLoaded = false;
             hasMoreRemoteSongs = true;
             isLoadingMore = false;
 
@@ -260,11 +242,7 @@ public final class MusicPlaylistDetailFragment extends BaseMusicCatalogFragment
                     animatePressFeedback(v);
                     playSavedPlaylist(savedPlaylistSongs, 0);
                 });
-        rootView.findViewById(R.id.music_detail_shuffle_button)
-                .setOnClickListener(v -> {
-                    animatePressFeedback(v);
-                    playSavedPlaylistShuffled();
-                });
+        setupShuffleToggle(rootView);
         rootView.findViewById(R.id.music_detail_equalizer_button)
                 .setOnClickListener(v -> {
                     animatePressFeedback(v);
@@ -290,6 +268,7 @@ public final class MusicPlaylistDetailFragment extends BaseMusicCatalogFragment
         super.onResume();
         playerHolder.tryBindIfNeeded(requireContext());
         playerHolder.setListener(this);
+        updateShuffleToggleState(MusicShuffleManager.isEnabled(requireContext()));
         refreshSongRowStates();
     }
 
@@ -339,73 +318,20 @@ public final class MusicPlaylistDetailFragment extends BaseMusicCatalogFragment
         }
 
         isLoadingMore = true;
-        final String query = queries.get(searchQueryIndex);
-        final int serviceId = ServiceList.YouTube.getServiceId();
-        final List<String> contentFilter =
-                List.of(YoutubeSearchQueryHandlerFactory.MUSIC_SONGS);
-
-        final Single<SearchChunk> request = initialSearchLoaded && nextSearchPage != null
-                ? ExtractorHelper.getMoreSearchItems(
-                        serviceId, query, contentFilter, "", nextSearchPage)
-                .map(result -> new SearchChunk(
-                        result.getItems(),
-                        result.getNextPage(),
-                        result.hasNextPage()))
-                : ExtractorHelper.searchFor(serviceId, query, contentFilter, "")
-                .map(result -> new SearchChunk(
-                        result.getRelatedItems(),
-                        result.getNextPage(),
-                        result.hasNextPage()));
-
-        loadMoreDisposable = request.subscribeOn(Schedulers.io())
+        final String query = queries.get(searchQueryIndex++);
+        loadMoreDisposable = new MusicCatalogRepository().fetchThemedSongs(query)
+                .onErrorReturnItem(List.of())
+                .subscribeOn(Schedulers.io())
                 .observeOn(AndroidSchedulers.mainThread())
-                .subscribe(result -> {
-                    if (playlist == null) {
-                        return;
-                    }
-
-                    initialSearchLoaded = true;
-                    nextSearchPage = result.getNextPage();
-
-                    final List<MusicCatalogRepository.MusicSong> newSongs = result.getItems()
-                            .stream()
-                            .filter(StreamInfoItem.class::isInstance)
-                            .map(StreamInfoItem.class::cast)
-                            .map(MusicCatalogRepository::fromStreamInfoItem)
-                            .filter(song -> song != null)
-                            .map(song -> (MusicCatalogRepository.MusicSong) song)
-                            .filter(song -> !loadedSongIds.contains(song.youtubeId))
-                            .collect(Collectors.toList());
-
-                    appendSongs(newSongs);
-
-                    if (!result.hasNextPage()) {
-                        searchQueryIndex++;
-                        initialSearchLoaded = false;
-                        nextSearchPage = null;
-                    }
-
-                    if (newSongs.size() < SEARCH_BATCH_MIN_APPEND
-                            && searchQueryIndex < queries.size()) {
-                        isLoadingMore = false;
-                        loadMoreSongsForTheme();
-                        return;
-                    }
-
-                    hasMoreRemoteSongs = searchQueryIndex < queries.size()
-                            || (result.hasNextPage() && nextSearchPage != null);
+                .subscribe(songs -> {
+                    appendSongs(songs);
                     isLoadingMore = false;
+                    hasMoreRemoteSongs = searchQueryIndex < queries.size();
                     requestMoreSongsIfScreenIsShort();
                 }, throwable -> {
                     isLoadingMore = false;
-                    hasMoreRemoteSongs = searchQueryIndex + 1 < queries.size();
-                    searchQueryIndex++;
-                    initialSearchLoaded = false;
-                    nextSearchPage = null;
-                    if (!hasMoreRemoteSongs) {
-                        ErrorUtil.showUiErrorSnackbar(
-                                this, "Loading themed songs", throwable);
-                    }
+                    hasMoreRemoteSongs = searchQueryIndex < queries.size();
+                    ErrorUtil.showUiErrorSnackbar(this, "Loading themed songs", throwable);
                 });
     }
 
@@ -456,28 +382,6 @@ public final class MusicPlaylistDetailFragment extends BaseMusicCatalogFragment
                 loadMoreSongsForTheme();
             }
         });
-    }
-
-    private void playPlaylistShuffled() {
-        if (playlist == null || playlist.songs.isEmpty()) {
-            return;
-        }
-
-        final List<MusicCatalogRepository.MusicSong> shuffledSongs =
-                new ArrayList<>(playlist.songs);
-        Collections.shuffle(shuffledSongs, RANDOM);
-        playSongsFrom(shuffledSongs, 0, shuffledSongs.get(0));
-    }
-
-    private void playSavedPlaylistShuffled() {
-        if (savedPlaylistSongs.isEmpty()) {
-            return;
-        }
-
-        final List<MusicCatalogRepository.MusicSong> shuffledSongs =
-                new ArrayList<>(savedPlaylistSongs);
-        Collections.shuffle(shuffledSongs, RANDOM);
-        playSavedPlaylist(shuffledSongs, 0);
     }
 
     private void playSavedPlaylist(@NonNull final List<MusicCatalogRepository.MusicSong> songs,
@@ -754,7 +658,34 @@ public final class MusicPlaylistDetailFragment extends BaseMusicCatalogFragment
                                  final boolean shuffled,
                                  final PlaybackParameters parameters) {
         currentPlaybackState = state;
+        updateShuffleToggleState(shuffled);
         refreshSongRowStates();
+    }
+
+    private void setupShuffleToggle(@NonNull final View rootView) {
+        final View shuffleButton = rootView.findViewById(R.id.music_detail_shuffle_button);
+        shuffleButton.setBackgroundResource(R.drawable.resso_shuffle_toggle_background);
+        updateShuffleToggleState(MusicShuffleManager.isEnabled(requireContext()));
+        shuffleButton.setOnClickListener(v -> {
+            animatePressFeedback(v);
+            final boolean enabled = !MusicShuffleManager.isEnabled(requireContext());
+            MusicShuffleManager.setEnabled(requireContext(), enabled);
+            updateShuffleToggleState(enabled);
+            playerHolder.setShuffleModeEnabled(enabled);
+        });
+    }
+
+    private void updateShuffleToggleState(final boolean enabled) {
+        if (getView() == null) {
+            return;
+        }
+        final View shuffleButton = getView().findViewById(R.id.music_detail_shuffle_button);
+        if (shuffleButton != null) {
+            shuffleButton.setActivated(enabled);
+            shuffleButton.setSelected(enabled);
+            shuffleButton.setContentDescription(getString(enabled
+                    ? R.string.resso_shuffle_enabled : R.string.resso_shuffle_disabled));
+        }
     }
 
     @Override
@@ -830,36 +761,6 @@ public final class MusicPlaylistDetailFragment extends BaseMusicCatalogFragment
                 indicatorAnimator.cancel();
             }
             indicatorView.setAlpha(1f);
-        }
-    }
-
-    private static final class SearchChunk {
-        @NonNull
-        private final List<InfoItem> items;
-        @Nullable
-        private final Page nextPage;
-        private final boolean hasNextPage;
-
-        private SearchChunk(@NonNull final List<InfoItem> items,
-                            @Nullable final Page nextPage,
-                            final boolean hasNextPage) {
-            this.items = items;
-            this.nextPage = nextPage;
-            this.hasNextPage = hasNextPage;
-        }
-
-        @NonNull
-        private List<InfoItem> getItems() {
-            return items;
-        }
-
-        @Nullable
-        private Page getNextPage() {
-            return nextPage;
-        }
-
-        private boolean hasNextPage() {
-            return hasNextPage;
         }
     }
 }

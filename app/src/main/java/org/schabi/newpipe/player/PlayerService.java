@@ -39,6 +39,8 @@ import com.google.common.util.concurrent.SettableFuture;
 
 import org.schabi.newpipe.R;
 import org.schabi.newpipe.ktx.BundleKt;
+import org.schabi.newpipe.music.MusicShuffleManager;
+import org.schabi.newpipe.player.helper.LastPlaybackManager;
 import org.schabi.newpipe.player.mediabrowser.MediaBrowserImpl;
 import org.schabi.newpipe.player.mediabrowser.MediaBrowserPlaybackPreparer;
 import org.schabi.newpipe.player.mediasession.MediaSessionBridgePlayer;
@@ -115,6 +117,10 @@ public final class PlayerService extends MediaLibraryService {
                     final String query = pendingCarSearchQuery == null
                             ? "" : pendingCarSearchQuery;
                     pendingCarSearchQuery = null;
+                    if (query.trim().isEmpty()
+                            && LastPlaybackManager.playSavedPlayback(this)) {
+                        return;
+                    }
                     mediaBrowserPlaybackPreparer.onPrepareFromSearch(
                             query, true, Bundle.EMPTY);
                 },
@@ -160,10 +166,16 @@ public final class PlayerService extends MediaLibraryService {
         if (intent != null
                 && MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH.equals(intent.getAction())) {
             ensurePlayer();
-            mediaBrowserPlaybackPreparer.onPrepareFromSearch(
-                    intent.getStringExtra(SearchManager.QUERY),
-                    true,
-                    intent.getExtras());
+            final String query = intent.getStringExtra(SearchManager.QUERY);
+            if (query == null || query.trim().isEmpty()) {
+                if (!LastPlaybackManager.playSavedPlayback(this)) {
+                    mediaBrowserPlaybackPreparer.onPrepareFromSearch(
+                            query, true, intent.getExtras());
+                }
+            } else {
+                mediaBrowserPlaybackPreparer.onPrepareFromSearch(
+                        query, true, intent.getExtras());
+            }
             mediaSessionPlayer.refresh();
             return START_NOT_STICKY;
         }
@@ -327,9 +339,14 @@ public final class PlayerService extends MediaLibraryService {
     }
 
     private List<CommandButton> createAndroidAutoButtons() {
-        final boolean shuffled = player != null && player.getShuffleModeEnabled();
-        final boolean repeating = player != null && player.getRepeatMode()
-                == androidx.media3.common.Player.REPEAT_MODE_ONE;
+        final boolean shuffled = player == null
+                ? MusicShuffleManager.isEnabled(this) : player.getShuffleModeEnabled();
+        final boolean repeating = player == null
+                ? PreferenceManager.getDefaultSharedPreferences(this).getInt(
+                        Player.CAR_REPEAT_MODE_KEY,
+                        androidx.media3.common.Player.REPEAT_MODE_OFF)
+                    == androidx.media3.common.Player.REPEAT_MODE_ONE
+                : player.getRepeatMode() == androidx.media3.common.Player.REPEAT_MODE_ONE;
         return List.of(createAndroidAutoArtworkButton(),
                 createCarToggleButton(ACTION_TOGGLE_CAR_SHUFFLE,
                         shuffled ? "Ordem aleatória ativada" : "Ordem aleatória",
@@ -550,8 +567,14 @@ public final class PlayerService extends MediaLibraryService {
                     + ", pageSize=" + pageSize
                     + ", params=" + libraryParamsToDebugString(params));
             mediaBrowserImpl.loadChildren(parentId).subscribe(
-                    items -> future.set(LibraryResult.ofItemList(applyPaging(items, page, pageSize),
-                            withAndroidAutoContentStyle(params))),
+                    items -> {
+                        final List<MediaItem> pageItems = mediaBrowserImpl
+                                .isSuggestedSongsParent(parentId) && page == 0
+                                ? items.subList(0, Math.min(items.size(), 51))
+                                : applyPaging(items, page, pageSize);
+                        future.set(LibraryResult.ofItemList(pageItems,
+                                withAndroidAutoContentStyle(params)));
+                    },
                     throwable -> {
                         Log.e(TAG, "Failed to load children for " + parentId, throwable);
                         AppLog.INSTANCE.record(
@@ -659,9 +682,9 @@ public final class PlayerService extends MediaLibraryService {
                 try {
                     final List<MediaItem> resolvedItems = resolvedItemsFuture.get();
                     if (resolvedItems.isEmpty()) {
-                        if (mediaItems.isEmpty() || mediaItems.stream().anyMatch(item ->
-                                item.requestMetadata.searchQuery != null
-                                        && !item.requestMetadata.searchQuery.isBlank())) {
+                        final boolean isSearchRequest = mediaItems.stream().anyMatch(item ->
+                                item.requestMetadata.searchQuery != null);
+                        if (mediaItems.isEmpty() || isSearchRequest) {
                             pendingCarSearchQuery = mediaItems.stream()
                                     .map(item -> item.requestMetadata.searchQuery)
                                     .filter(query -> query != null && !query.isBlank())
